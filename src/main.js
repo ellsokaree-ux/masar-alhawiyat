@@ -112,7 +112,7 @@ app.innerHTML = `
       <button data-report="congestion"><span style="color:#ffd84d">●</span><b>ازدحام</b></button>
       <button data-report="stopped"><span style="color:#ff3b30">╍</span><b>متوقف / مغلق</b></button>
     </div>
-    <small class="expiry-note">تنتهي صلاحية البلاغ بعد 45 دقيقة ويُوسَم «غير مؤكد».</small>
+    <small class="expiry-note">تنتهي صلاحية البلاغ بعد 45 دقيقة ويُوسَم «غير مؤكد». يُحفظ على هذا الجهاز ولا يظهر للسائقين الآخرين.</small>
   </div>
 `;
 
@@ -249,7 +249,7 @@ searchInput.addEventListener('input', () => {
   const q = searchInput.value.trim();
   $('#clearSearch').classList.toggle('hidden', !q);
   if (q.length < 3) return $('#searchResults').classList.add('hidden');
-  searchTimer = setTimeout(() => searchPlaces(q), 300);
+  searchTimer = setTimeout(() => searchPlaces(q), 1000);
 });
 $('#clearSearch').addEventListener('click', () => {
   searchInput.value = '';
@@ -323,6 +323,7 @@ async function navigateTo(destination) {
     return;
   }
   const url = `https://router.project-osrm.org/route/v1/driving/${currentPosition.lng},${currentPosition.lat};${destination.lng},${destination.lat}?overview=full&geometries=geojson&steps=true`;
+  $('#routeTitle').textContent = 'مسار تجريبي — راجع قيود الشاحنات';
   $('#routeMeta').textContent = 'جارِ حساب المسار…';
   $('#routeCard').classList.remove('hidden');
   try {
