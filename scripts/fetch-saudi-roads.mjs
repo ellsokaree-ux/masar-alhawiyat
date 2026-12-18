@@ -3,9 +3,6 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import { createWriteStream } from 'node:fs';
 
 const bounds = { south: 16.3, west: 34.5, north: 32.2, east: 55.7 };
 const tileHeight = 4;
@@ -37,11 +34,16 @@ function createCells() {
 }
 
 async function downloadPbf(destination) {
-  const response = await fetch(pbfUrl, { signal: AbortSignal.timeout(180000) });
-  if (!response.ok || !response.body) {
-    throw new Error(`Geofabrik download failed: HTTP ${response.status}`);
-  }
-  await pipeline(Readable.fromWeb(response.body), createWriteStream(destination));
+  execFileSync('curl', [
+    '--fail',
+    '--location',
+    '--retry', '3',
+    '--retry-all-errors',
+    '--connect-timeout', '20',
+    '--max-time', '300',
+    '--output', destination,
+    pbfUrl
+  ], { stdio: 'inherit' });
   process.stdout.write(`Downloaded Saudi OSM extract (${destination})\n`);
 }
 
