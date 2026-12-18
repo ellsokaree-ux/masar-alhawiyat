@@ -24,6 +24,7 @@ button { cursor: pointer; }
 #mapScreen { overflow: hidden; }
 #map { position: absolute; inset: 0; background: #101821; }
 .leaflet-tile-pane { filter: saturate(.9) contrast(1.05); }
+.map-night .leaflet-tile-pane { filter: invert(.88) hue-rotate(180deg) saturate(.58) brightness(.84) contrast(.92); }
 .leaflet-control-attribution { direction: ltr; font-size: 9px; background: rgba(10,16,22,.72) !important; color: #8f9dac !important; }
 .leaflet-control-attribution a { color: #abc8ed; }
 

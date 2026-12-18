@@ -128,20 +128,12 @@ const map = L.map('map', {
   maxBoundsVisibility: 'soft'
 });
 
-const tileUrl = settings.night
-  ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-  : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
-const tiles = L.tileLayer(tileUrl, {
-  subdomains: 'abcd',
+const tiles = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  subdomains: 'abc',
   maxZoom: 19,
-  attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
 }).addTo(map);
-tiles.on('tileerror', () => {
-  if (!window.__osmFallback) {
-    window.__osmFallback = true;
-    tiles.setUrl('https://tile.openstreetmap.org/{z}/{x}/{y}.png');
-  }
-});
+map.getContainer().classList.toggle('map-night', settings.night);
 
 let userMarker = null;
 let accuracyCircle = null;
@@ -625,11 +617,7 @@ $('#distanceSetting').value = String(settings.alertDistance);
 $('#nightToggle').addEventListener('change', e => {
   settings.night = e.target.checked;
   localStorage.setItem('night', String(settings.night));
-  map.removeLayer(tiles);
-  tiles.setUrl(settings.night
-    ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-    : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png');
-  tiles.addTo(map);
+  map.getContainer().classList.toggle('map-night', settings.night);
   document.documentElement.dataset.theme = settings.night ? 'dark' : 'light';
 });
 $('#soundToggle').addEventListener('change', e => { settings.sound = e.target.checked; localStorage.setItem('sound', String(settings.sound)); });
