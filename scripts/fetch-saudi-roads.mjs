@@ -8,7 +8,7 @@ const bounds = { south: 16.3, west: 34.5, north: 32.2, east: 55.7 };
 const tileHeight = 4;
 const tileWidth = 4;
 const outputDirectory = resolve(process.argv[2] || 'public/roads');
-const pbfUrl = 'https://download.geofabrik.de/asia/arabian-peninsula-latest.osm.pbf';
+const pbfUrl = 'https://download.geofabrik.de/asia/gcc-states-latest.osm.pbf';
 const restrictionKeys = [
   'hgv', 'goods', 'vehicle', 'access', 'maxweight', 'maxheight', 'maxwidth',
   'maxaxleload', 'maxlength', 'hgv:conditional', 'goods:conditional',
@@ -127,7 +127,7 @@ try {
   }
 
   const index = {
-    source: 'OpenStreetMap contributors · Geofabrik Saudi Arabia extract',
+    source: 'OpenStreetMap contributors · Geofabrik GCC extract clipped to Saudi Arabia',
     sourceUrl: pbfUrl,
     attribution: '© OpenStreetMap contributors',
     generatedAt: new Date().toISOString(),
