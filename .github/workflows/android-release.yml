@@ -26,13 +26,22 @@ jobs:
       - run: npm run build
       - run: npx cap sync android
       - run: cd android && ./gradlew assembleDebug
+      - name: Rename APK for distribution
+        run: |
+          mkdir -p release
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/masar-alhawiyat.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: masar-alhawiyat-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: masar-alhawiyat-apk
+          path: release/masar-alhawiyat.apk
           if-no-files-found: error
       - name: Publish public release APK
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" android/app/build/outputs/apk/debug/app-debug.apk --title "مسار الحاويات ${GITHUB_REF_NAME}" --notes "نسخة Android تجريبية."
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" release/masar-alhawiyat.apk --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" release/masar-alhawiyat.apk --title "مسار الحاويات ${GITHUB_REF_NAME}" --notes "نسخة Android تجريبية."
+          fi
