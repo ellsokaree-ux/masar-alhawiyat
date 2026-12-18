@@ -5,11 +5,22 @@ import './style.css';
 const $ = (selector, scope = document) => scope.querySelector(selector);
 const app = $('#app');
 
+const defaultLayers = {
+  restrictions: true,
+  conditional: true,
+  unclassified: true,
+  radar: true,
+  camera: true,
+  ambush: true,
+  weigh: true,
+  fuel: true,
+  reports: true
+};
 const settings = {
   night: localStorage.getItem('night') !== 'false',
   sound: localStorage.getItem('sound') !== 'false',
   alertDistance: Number(localStorage.getItem('alertDistance') || 1500),
-  layers: JSON.parse(localStorage.getItem('layers') || '{"restrictions":true,"radar":true,"camera":true,"ambush":true,"weigh":true,"fuel":true,"reports":true}')
+  layers: { ...defaultLayers, ...JSON.parse(localStorage.getItem('layers') || '{}') }
 };
 
 app.innerHTML = `
@@ -33,6 +44,7 @@ app.innerHTML = `
       </div>
 
       <div id="weather" class="weather-card"><span>الطقس</span><b>--°</b><small>Open-Meteo</small></div>
+      <div id="mapDataStatus" class="map-data-status">طرق الشاحنات · OpenStreetMap</div>
 
       <div class="right-controls">
         <button id="locateBtn" class="round-btn" aria-label="موقعي">◎</button>
@@ -96,13 +108,15 @@ app.innerHTML = `
   <div id="keyPanel" class="panel hidden">
     <div class="panel-head"><button id="closeKey" class="icon-btn">×</button><h2>مفتاح الألوان</h2></div>
     <div class="key-grid">
-      <div><i style="background:#ff3b30"></i><span>طريق محظور للشاحنات</span></div>
-      <div><i style="background:#ff8a3d"></i><span>رادار ثابت</span></div>
-      <div><i style="background:#3aa8ff"></i><span>كاميرا ثابتة</span></div>
-      <div><i style="background:#b85cff"></i><span>كمين ثابت</span></div>
-      <div><i style="background:#38d39f"></i><span>ميزان حمولة</span></div>
-      <div><i style="background:#ffd84d"></i><span>ازدحام — تجريبي</span></div>
-      <div><i class="dashed"></i><span>متوقف أو مغلق — تجريبي</span></div>
+      <div><i class="road-swatch prohibited"></i><span>منع صريح مسجل للشاحنات</span></div>
+      <div><i class="road-swatch conditional"></i><span>قيد وزن / ارتفاع / مرور مشروط</span></div>
+      <div><i class="road-swatch unclassified"></i><span>طريق بلا قيد شاحنات مصنف</span></div>
+      <div><i class="point-swatch" style="background:#F77F00"></i><span>رادار ثابت</span></div>
+      <div><i class="point-swatch" style="background:#3AA8FF"></i><span>كاميرا ثابتة مسجلة</span></div>
+      <div><i class="point-swatch" style="background:#8B5CF6"></i><span>نقطة رقابة حدودية مسجلة</span></div>
+      <div><i class="point-swatch" style="background:#38D39F"></i><span>ميزان حمولة</span></div>
+      <div><i class="point-swatch" style="background:#F9C74F"></i><span>ازدحام — بلاغ غير مؤكد</span></div>
+      <div><i class="point-swatch stopped-swatch"></i><span>متوقف / مغلق — بلاغ غير مؤكد</span></div>
     </div>
   </div>
 
@@ -142,11 +156,16 @@ let pinMarker = null;
 let routeLine = null;
 let watchId = null;
 let currentPosition = null;
+let followLocation = true;
 let heading = 0;
 let allStations = [];
 let allHazards = [];
 let reportMarkers = L.layerGroup().addTo(map);
 let fetchedReportKey = '';
+let fetchController = null;
+let fetchGeneration = 0;
+let fetchTimer = null;
+let mapDataFetchedAt = null;
 
 const markerIcon = (color, text = '') => L.divIcon({
   className: 'custom-marker',
@@ -165,6 +184,8 @@ function switchScreen(id) {
 }
 
 document.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => switchScreen(btn.dataset.screen)));
+map.on('dragstart', () => { followLocation = false; });
+window.addEventListener('resize', () => map.invalidateSize({ pan: false, debounceMoveend: true }));
 
 function updateLocation(position) {
   const latlng = L.latLng(position.coords.latitude, position.coords.longitude);
@@ -183,7 +204,7 @@ function updateLocation(position) {
     accuracyCircle.setLatLng(latlng).setRadius(accuracy);
   }
   $('#alertStatusText').textContent = 'موقعك مُحدَّث ومنطقة الخطر مراقبة';
-  map.setView(latlng, Math.max(map.getZoom(), 13), { animate: true });
+  if (followLocation) map.setView(latlng, Math.max(map.getZoom(), 13), { animate: true });
   updateWeather(latlng);
   const roadLimits = allHazards.filter(h => h.limit);
   const nearestLimit = roadLimits
@@ -223,6 +244,7 @@ function startLocation() {
 }
 
 $('#locateBtn').addEventListener('click', () => {
+  followLocation = true;
   startLocation();
   if (currentPosition) map.setView(currentPosition, 15);
 });
@@ -236,34 +258,56 @@ window.addEventListener('deviceorientation', e => {
 
 const searchInput = $('#search');
 let searchTimer;
+let searchController = null;
+let searchGeneration = 0;
+let lastSearchAt = 0;
 searchInput.addEventListener('input', () => {
   clearTimeout(searchTimer);
+  searchController?.abort();
   const q = searchInput.value.trim();
   $('#clearSearch').classList.toggle('hidden', !q);
-  if (q.length < 3) return $('#searchResults').classList.add('hidden');
-  searchTimer = setTimeout(() => searchPlaces(q), 1000);
+  if (q.length < 2) {
+    $('#searchResults').classList.add('hidden');
+    return;
+  }
+  searchTimer = setTimeout(() => {
+    const wait = Math.max(0, 1000 - (Date.now() - lastSearchAt));
+    searchTimer = setTimeout(() => searchPlaces(q), wait);
+  }, 450);
 });
 $('#clearSearch').addEventListener('click', () => {
   searchInput.value = '';
+  searchController?.abort();
   $('#searchResults').classList.add('hidden');
   $('#clearSearch').classList.add('hidden');
 });
 
 async function searchPlaces(query) {
-  const box = '16.3,34.5,32.2,55.7';
+  const generation = ++searchGeneration;
+  searchController?.abort();
+  searchController = new AbortController();
+  lastSearchAt = Date.now();
+  const box = '34.5,32.2,55.7,16.3';
   const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&accept-language=ar&countrycodes=sa&bounded=1&viewbox=${box}&limit=8&q=${encodeURIComponent(query)}`;
   const resultsBox = $('#searchResults');
   resultsBox.innerHTML = '<div class="search-loading">جارِ البحث…</div>';
   resultsBox.classList.remove('hidden');
   try {
-    const res = await fetch(url, { headers: { 'Accept-Language': 'ar-SA,ar;q=0.9' } });
+    const res = await fetch(url, {
+      headers: { 'Accept-Language': 'ar-SA,ar;q=0.9' },
+      signal: searchController.signal
+    });
+    if (!res.ok) throw new Error(`Search failed: ${res.status}`);
     const data = await res.json();
-    resultsBox.innerHTML = data.length ? data.map((item, i) => `
+    if (generation !== searchGeneration || searchInput.value.trim() !== query) return;
+    const results = Array.isArray(data) ? data : [];
+    resultsBox.innerHTML = results.length ? results.map((item, i) => `
       <button data-index="${i}" class="search-result"><span>⌖</span><div><b>${escapeHtml(item.display_name.split(',')[0])}</b><small>${escapeHtml(item.display_name)}</small></div></button>
     `).join('') : '<div class="search-loading">لا توجد نتائج داخل السعودية</div>';
-    resultsBox.querySelectorAll('.search-result').forEach((el, i) => el.addEventListener('click', () => selectSearchResult(data[i])));
-  } catch {
-    resultsBox.innerHTML = '<div class="search-loading">تعذر الاتصال بالبحث</div>';
+    resultsBox.querySelectorAll('.search-result').forEach((el, i) => el.addEventListener('click', () => selectSearchResult(results[i])));
+  } catch (error) {
+    if (error.name === 'AbortError' || generation !== searchGeneration) return;
+    resultsBox.innerHTML = '<div class="search-loading">تعذر الاتصال بخدمة البحث. تحقق من الإنترنت وحاول مجددًا.</div>';
   }
 }
 
@@ -279,6 +323,7 @@ async function reverseAddress(lat, lng) {
 
 function selectSearchResult(item) {
   const latlng = L.latLng(Number(item.lat), Number(item.lon));
+  followLocation = false;
   map.setView(latlng, 17);
   placePin(latlng, item.display_name);
   $('#searchResults').classList.add('hidden');
@@ -303,9 +348,26 @@ function bindNavigatePin() {
 }
 
 map.on('click', async e => {
+  const panelWasOpen = document.querySelector('.panel:not(.hidden)') != null;
+  dismissPanels();
+  $('#searchResults').classList.add('hidden');
+  if (panelWasOpen) return;
   if (e.originalEvent.target.closest('.leaflet-control')) return;
+  followLocation = false;
   const address = await reverseAddress(e.latlng.lat, e.latlng.lng);
   placePin(e.latlng, address);
+});
+
+function dismissPanels() {
+  ['settingsPanel', 'keyPanel', 'reportPanel'].forEach(id => $(`#${id}`).classList.add('hidden'));
+}
+
+document.querySelectorAll('.panel').forEach(panel => {
+  panel.addEventListener('click', event => {
+    if (!event.target.closest('button, input, select, a, .setting-row, .key-grid, .report-options')) {
+      dismissPanels();
+    }
+  });
 });
 
 async function navigateTo(destination) {
@@ -355,6 +417,8 @@ async function updateWeather(latlng) {
 
 const hazardLayers = {
   restrictions: L.layerGroup(),
+  conditional: L.layerGroup(),
+  unclassified: L.layerGroup(),
   radar: L.layerGroup(),
   camera: L.layerGroup(),
   ambush: L.layerGroup(),
@@ -404,10 +468,10 @@ function formatRemaining(expiresAt) {
 function renderReportMarkers() {
   reportMarkers.clearLayers();
   getReports().forEach(r => {
-    const color = r.type === 'congestion' ? '#ffd84d' : '#ff3b30';
+    const color = r.type === 'congestion' ? '#F9C74F' : '#D90429';
     const icon = L.divIcon({
       className: 'custom-marker',
-      html: `<div style="background:${color};${r.type === 'stopped' ? 'border:2px dashed #ffb3b3' : ''}" class="marker-dot">!</div>`,
+      html: `<div style="background:${color};${r.type === 'stopped' ? 'border:3px dashed #fff' : ''}" class="marker-dot">!</div>`,
       iconSize: [34, 34],
       iconAnchor: [17, 17]
     });
@@ -441,38 +505,124 @@ document.querySelectorAll('[data-report]').forEach(btn => btn.addEventListener('
   $('#reportPanel').classList.add('hidden');
 }));
 
+function scheduleVisibleMapData() {
+  clearTimeout(fetchTimer);
+  fetchTimer = setTimeout(fetchVisibleMapData, 450);
+}
+
 async function fetchVisibleMapData() {
   const b = map.getBounds();
-  if (b.getNorth() - b.getSouth() > 8 || b.getEast() - b.getWest() > 10) return;
+  if (b.getNorth() - b.getSouth() > 12 || b.getEast() - b.getWest() > 14) {
+    fetchGeneration += 1;
+    fetchController?.abort();
+    fetchedReportKey = '';
+    clearHazardLayers();
+    allStations = [];
+    allHazards = [];
+    $('#mapDataStatus').textContent = 'قرّب الخريطة لعرض بيانات الطرق';
+    renderAlerts();
+    return;
+  }
   const key = `${b.getSouth().toFixed(2)},${b.getWest().toFixed(2)},${b.getNorth().toFixed(2)},${b.getEast().toFixed(2)}`;
   if (key === fetchedReportKey) return;
-  fetchedReportKey = key;
+  const generation = ++fetchGeneration;
+  fetchController?.abort();
+  fetchController = new AbortController();
+  $('#mapDataStatus').textContent = 'جارٍ تحميل بيانات الطرق من OpenStreetMap…';
+  clearHazardLayers();
+  allStations = [];
+  allHazards = [];
   const bbox = `${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`;
   const query = `[out:json][timeout:20];(
-    way["hgv"~"^(no|unsuitable)$"](${bbox});
-    way["vehicle"~"^(no|destination)$"]["hgv"~"yes|designated"](${bbox});
-    nwr["highway"~"^(motorway|trunk|primary|secondary)$"]["maxspeed"](${bbox});
-    nwr["highway"="speed_camera"](${bbox});
-    nwr["camera:type"="speed"](${bbox});
-    nwr["enforcement"="traffic_signals"](${bbox});
+    way["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"](${bbox});
+    way["highway"]["hgv"](${bbox});
+    way["highway"]["goods"](${bbox});
+    way["highway"]["vehicle"](${bbox});
+    way["highway"]["access"](${bbox});
+    way["highway"]["maxweight"](${bbox});
+    way["highway"]["maxheight"](${bbox});
+    way["highway"]["maxwidth"](${bbox});
+    way["highway"]["maxaxleload"](${bbox});
+    way["highway"]["maxlength"](${bbox});
+    way["highway"]["hgv:conditional"](${bbox});
+    way["highway"]["goods:conditional"](${bbox});
+    way["highway"]["vehicle:conditional"](${bbox});
+    way["highway"]["access:conditional"](${bbox});
+    node["highway"="speed_camera"](${bbox});
+    node["camera:type"="speed"](${bbox});
+    node["man_made"="surveillance"]["surveillance:type"="camera"](${bbox});
     nwr["amenity"="weighbridge"](${bbox});
     nwr["amenity"="fuel"](${bbox});
-  );out tags geom 120;`;
+    nwr["barrier"="border_control"](${bbox});
+  );out tags geom;`;
   try {
     const res = await fetch('https://overpass-api.de/api/interpreter', {
       method: 'POST',
-      body: `data=${encodeURIComponent(query)}`
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body: `data=${encodeURIComponent(query)}`,
+      signal: fetchController.signal
     });
     if (!res.ok) throw new Error(`Overpass ${res.status}`);
     const data = await res.json();
-    drawOverpassData(data.elements);
+    if (generation !== fetchGeneration) return;
+    fetchedReportKey = key;
+    mapDataFetchedAt = new Date();
+    drawOverpassData(data.elements || []);
+    $('#mapDataStatus').textContent = `OpenStreetMap · ${dataTimeLabel()}`;
   } catch (e) {
-    console.warn('تعذر جلب بيانات الخريطة:', e);
+    if (e.name !== 'AbortError') {
+      $('#mapDataStatus').textContent = 'تعذر جلب بيانات الطرق · تحقق من الإنترنت';
+      console.warn('تعذر جلب بيانات الخريطة:', e);
+    }
   }
 }
 
 function clearHazardLayers() {
   Object.values(hazardLayers).forEach(g => g.clearLayers());
+}
+
+function dataTimeLabel() {
+  return mapDataFetchedAt
+    ? mapDataFetchedAt.toLocaleString('ar-SA', { dateStyle: 'short', timeStyle: 'short' })
+    : 'غير متاح';
+}
+
+function isExplicitBan(tags) {
+  return ['hgv', 'goods', 'vehicle', 'access'].some(key => tags[key] === 'no');
+}
+
+function hasConditionalTruckLimit(tags) {
+  const conditionalKeys = ['hgv:conditional', 'goods:conditional', 'vehicle:conditional', 'access:conditional'];
+  const limitKeys = ['maxweight', 'maxheight', 'maxwidth', 'maxaxleload', 'maxlength'];
+  const restrictedValues = ['destination', 'private', 'delivery', 'permit', 'unsuitable', 'restricted', 'agricultural', 'forestry'];
+  const limitedAccess = ['hgv', 'goods', 'vehicle', 'access']
+    .some(key => restrictedValues.includes(tags[key]));
+  return conditionalKeys.some(key => tags[key]) || limitKeys.some(key => tags[key]) || limitedAccess;
+}
+
+function addRoadLine(layer, latlngs, style, title, tags) {
+  const time = dataTimeLabel();
+  if (style.weight >= 5) {
+    L.polyline(latlngs, {
+      color: settings.night ? '#101821' : '#FFFFFF',
+      weight: style.weight + 4,
+      opacity: 0.94,
+      lineCap: 'round',
+      lineJoin: 'round',
+      interactive: false,
+      className: 'truck-road-outline'
+    }).addTo(layer);
+  }
+  L.polyline(latlngs, { ...style, interactive: true })
+    .bindPopup(`<b>${title}</b><br><small>المصدر: OpenStreetMap<br>وقت جلب البيانات: ${time}<br>${escapeHtml(summarizeRestriction(tags))}</small>`)
+    .addTo(layer);
+}
+
+function summarizeRestriction(tags) {
+  return ['hgv', 'goods', 'vehicle', 'access', 'maxweight', 'maxheight', 'maxwidth', 'maxaxleload', 'maxlength', 'hgv:conditional', 'goods:conditional', 'vehicle:conditional', 'access:conditional']
+    .filter(key => tags[key])
+    .map(key => `${key}: ${tags[key]}`)
+    .join(' · ') || 'لا يوجد قيد شاحنات مصنف';
 }
 
 function drawOverpassData(elements) {
@@ -481,19 +631,46 @@ function drawOverpassData(elements) {
   allHazards = [];
   const seen = new Set();
   elements.forEach(el => {
+    const id = `${el.type}/${el.id}`;
+    if (seen.has(id)) return;
+    seen.add(id);
     const tags = el.tags || {};
     if (el.type === 'node' && el.lat != null && el.lon != null) drawNode(el, tags);
     if (el.type === 'way' && el.geometry?.length) {
       const latlngs = el.geometry.map(p => [p.lat, p.lon]);
-      if (tags.hgv === 'no' || tags.vehicle === 'no') {
-        L.polyline(latlngs, { color: '#ff3b30', weight: 7, opacity: 0.95 }).bindPopup(`<b>طريق محظور للشاحنات</b><br><small>مصدر: OpenStreetMap<br>جُلب الآن من منطقة الخريطة</small>`).addTo(hazardLayers.restrictions);
-        allHazards.push({ kind: 'طريق محظور', lat: latlngs[0][0], lng: latlngs[0][1], source: 'OpenStreetMap', distance: 0 });
+      if (tags.amenity === 'fuel' || tags.amenity === 'weighbridge' || tags.barrier === 'border_control') {
+        const center = latlngs.reduce((sum, point) => [sum[0] + point[0] / latlngs.length, sum[1] + point[1] / latlngs.length], [0, 0]);
+        drawNode({ id: el.id, lat: center[0], lon: center[1] }, tags);
+      }
+      const restriction = isExplicitBan(tags)
+        ? 'prohibited'
+        : hasConditionalTruckLimit(tags) ? 'conditional' : 'unclassified';
+      const styles = {
+        prohibited: { color: '#D90429', weight: 7, opacity: 1, lineCap: 'round', lineJoin: 'round', className: 'truck-road prohibited-road' },
+        conditional: { color: '#F77F00', weight: 5, opacity: 0.98, dashArray: '10 8', lineCap: 'butt', className: 'truck-road conditional-road' },
+        unclassified: { color: '#89929E', weight: 3, opacity: 0.82, lineCap: 'round', className: 'truck-road unclassified-road' }
+      };
+      const titles = {
+        prohibited: 'منع صريح مسجل للشاحنات',
+        conditional: 'قيد وزن / ارتفاع / مرور مشروط',
+        unclassified: 'طريق بلا قيد شاحنات مصنف في البيانات'
+      };
+      const layerKey = restriction === 'prohibited' ? 'restrictions' : restriction;
+      addRoadLine(hazardLayers[layerKey], latlngs, styles[restriction], titles[restriction], tags);
+      if (restriction !== 'unclassified') {
+        allHazards.push({
+          kind: titles[restriction],
+          lat: latlngs[0][0],
+          lng: latlngs[0][1],
+          source: 'OpenStreetMap',
+          restriction
+        });
       }
       if (tags.maxspeed) {
         const limit = Number(String(tags.maxspeed).match(/\d+/)?.[0]);
         if (limit) {
           L.polyline(latlngs, { opacity: 0 })
-            .bindTooltip(`حد المسار: ${limit} كم/س`, { sticky: true })
+            .bindTooltip(`حد المسار: ${limit} كم/س · OpenStreetMap · ${dataTimeLabel()}`, { sticky: true })
             .addTo(map);
           allHazards.push({ kind: `حد سرعة مسجل ${limit} كم/س`, lat: latlngs[0][0], lng: latlngs[0][1], source: 'OpenStreetMap', limit });
         }
@@ -512,28 +689,28 @@ function drawNode(el, tags) {
   let kind = '';
   if (tags['camera:type'] === 'speed' || tags.highway === 'speed_camera') {
     layer = hazardLayers.radar; kind = 'رادار ثابت';
-  } else if (tags.man_made === 'surveillance' || tags.surveillance === 'public') {
+  } else if (tags.man_made === 'surveillance' && tags['surveillance:type'] === 'camera') {
     layer = hazardLayers.camera; kind = 'كاميرا ثابتة';
   } else if (tags.amenity === 'weighbridge') {
     layer = hazardLayers.weigh; kind = 'ميزان حمولة';
   } else if (tags.amenity === 'fuel') {
     layer = hazardLayers.fuel; kind = 'محطة وقود';
     allStations.push({ id: el.id, lat: el.lat, lng: el.lon, name: name || 'محطة وقود', kind: 'fuel', source: 'OpenStreetMap' });
-  } else if (tags.amenity === 'police' || tags['man_made'] === 'monitoring_station') {
-    layer = hazardLayers.ambush; kind = 'نقطة ثابتة';
+  } else if (tags.barrier === 'border_control') {
+    layer = hazardLayers.ambush; kind = 'نقطة رقابة حدودية ثابتة';
   }
   if (!layer) return;
-  const colors = { [hazardLayers.radar]: '#ff8a3d', [hazardLayers.camera]: '#3aa8ff', [hazardLayers.weigh]: '#38d39f', [hazardLayers.fuel]: '#38d39f', [hazardLayers.ambush]: '#b85cff' };
+  const colors = { [hazardLayers.radar]: '#F77F00', [hazardLayers.camera]: '#3AA8FF', [hazardLayers.weigh]: '#38D39F', [hazardLayers.fuel]: '#38D39F', [hazardLayers.ambush]: '#8B5CF6' };
   const color = colors[layer];
   const icon = markerIcon(color);
   L.marker(latlng, { icon })
-    .bindPopup(`<b>${escapeHtml(name || kind)}</b><br><small>المصدر: OpenStreetMap<br>وقت الجلب: ${new Date().toLocaleTimeString('ar-SA')}<br>${kind}</small>`)
+    .bindPopup(`<b>${escapeHtml(name || kind)}</b><br><small>المصدر: OpenStreetMap<br>وقت جلب البيانات: ${dataTimeLabel()}<br>${kind}</small>`)
     .addTo(layer);
   allHazards.push({ kind, lat: el.lat, lng: el.lon, source: 'OpenStreetMap' });
 }
 
-map.on('moveend', fetchVisibleMapData);
-setTimeout(fetchVisibleMapData, 700);
+map.on('moveend', scheduleVisibleMapData);
+setTimeout(scheduleVisibleMapData, 700);
 startLocation();
 renderReports();
 
@@ -604,7 +781,7 @@ function refreshStations() {
     navigateTo(L.latLng(s.lat, s.lng));
   }));
 }
-$('#refreshStations').addEventListener('click', () => { fetchVisibleMapData(); refreshStations(); });
+$('#refreshStations').addEventListener('click', () => { scheduleVisibleMapData(); refreshStations(); });
 
 $('#settingsBtn').addEventListener('click', () => $('#settingsPanel').classList.remove('hidden'));
 $('#closeSettings').addEventListener('click', () => $('#settingsPanel').classList.add('hidden'));
@@ -628,7 +805,9 @@ $('#distanceSetting').addEventListener('change', e => {
 });
 
 const layerNames = {
-  restrictions: 'الطرق المحظورة',
+  restrictions: 'المنع الصريح',
+  conditional: 'قيود مشروطة / أبعاد',
+  unclassified: 'طرق غير مصنفة للشاحنات',
   radar: 'الرادارات',
   camera: 'الكاميرات الثابتة',
   ambush: 'الكمائن الثابتة',

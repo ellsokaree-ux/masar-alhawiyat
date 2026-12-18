@@ -73,6 +73,7 @@ button { cursor: pointer; }
 .weather-card span { font-size: 11px; color: #9cabb9; }
 .weather-card b { grid-row: span 2; font-size: 21px; }
 .weather-card small { grid-column: 1; font-size: 8px; color: #75869a; }
+.map-data-status { position:absolute; z-index:450; right:14px; bottom:116px; max-width:calc(100% - 90px); padding:7px 10px; border:1px solid rgba(255,255,255,.08); border-radius:11px; background:rgba(20,29,39,.91); color:#c0ccd8; font-size:10px; box-shadow:0 6px 18px rgba(0,0,0,.2); direction:rtl; }
 
 .right-controls { position: absolute; z-index: 450; left: 14px; bottom: 116px; display: flex; flex-direction: column; gap: 10px; direction: ltr; }
 .round-btn { width: 52px; height: 52px; border: 0; border-radius: 50%; background: rgba(25,35,46,.96); color: #fff; box-shadow: 0 8px 24px rgba(0,0,0,.3); font-size: 24px; }
@@ -141,7 +142,10 @@ button { cursor: pointer; }
 .setting-row select { height: 38px; border: 0; border-radius: 10px; background: #263443; color: #fff; padding: 0 8px; direction: rtl; }
 .panel h3 { margin: 18px 16px 8px; font-size: 14px; }
 .switch { position: relative; width: 48px; height: 28px; }.switch input { opacity: 0; width: 0; height: 0; }.switch span { position: absolute; inset: 0; border-radius: 20px; background: #3a4652; transition:.2s; }.switch span::before { content:""; position:absolute; width:22px; height:22px; right:3px; top:3px; border-radius:50%; background:#fff; transition:.2s; }.switch input:checked + span { background:#377dff; }.switch input:checked + span::before { transform: translateX(-20px); }
-.layer-row { min-height: 56px; }.key-grid { display:grid; gap:8px; padding:12px 16px; }.key-grid div { height:54px; display:flex; align-items:center; gap:12px; background:#202d3a; border-radius:12px; padding:10px; }.key-grid i { width:28px; height:28px; border-radius:50%; flex:0 0 28px; }.key-grid i.dashed { background:transparent; border:4px dashed #ff3b30; }
+.layer-row { min-height: 56px; }.key-grid { display:grid; gap:8px; padding:12px 16px; }.key-grid div { min-height:54px; display:flex; align-items:center; gap:12px; background:#202d3a; border-radius:12px; padding:10px; }.key-grid i { flex:0 0 30px; }.key-grid .road-swatch { width:30px; height:8px; border-radius:5px; }.key-grid .prohibited { background:#D90429; outline:2px solid rgba(255,255,255,.9); }.key-grid .conditional { height:7px; background:repeating-linear-gradient(90deg,#F77F00 0 8px,transparent 8px 13px); border-block:1px solid #F77F00; }.key-grid .unclassified { height:4px; background:#89929E; }.key-grid .point-swatch { width:20px; height:20px; margin-inline:5px; border-radius:50%; border:2px solid #fff; }.key-grid .stopped-swatch { background:transparent !important; border:3px dashed #D90429 !important; }
+.leaflet-overlay-pane .truck-road { vector-effect: non-scaling-stroke; stroke-linejoin:round; }
+.leaflet-overlay-pane .truck-road-outline { pointer-events:none; }
+.leaflet-overlay-pane .prohibited-road { filter: drop-shadow(0 0 1px rgba(0,0,0,.7)); }
 .report-options { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:12px 16px; }.report-options button { height:110px; border:1px solid rgba(255,255,255,.07); border-radius:16px; background:#202d3a; color:#fff; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; }.report-options button span { font-size:32px; }.expiry-note { display:block; padding:0 16px; color:#95a5b5; }
 
 @media (min-width: 800px) {
