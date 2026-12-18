@@ -165,7 +165,14 @@ let fetchedReportKey = '';
 let fetchController = null;
 let fetchGeneration = 0;
 let fetchTimer = null;
+let fetchRetryTimer = null;
+let fetchRetryCount = 0;
 let mapDataFetchedAt = null;
+const overpassEndpoints = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter'
+];
 
 const markerIcon = (color, text = '') => L.divIcon({
   className: 'custom-marker',
@@ -507,23 +514,92 @@ document.querySelectorAll('[data-report]').forEach(btn => btn.addEventListener('
 
 function scheduleVisibleMapData() {
   clearTimeout(fetchTimer);
+  clearTimeout(fetchRetryTimer);
   fetchTimer = setTimeout(fetchVisibleMapData, 450);
 }
 
+function visibleBoundsKey(bounds) {
+  return [
+    bounds.getSouth(),
+    bounds.getWest(),
+    bounds.getNorth(),
+    bounds.getEast()
+  ].map(value => value.toFixed(3)).join(',');
+}
+
+function buildVisibleMapQuery(bounds, zoom) {
+  const bbox = `${bounds.getSouth()},${bounds.getWest()},${bounds.getNorth()},${bounds.getEast()}`;
+  const roadClasses = zoom < 12
+    ? 'motorway|trunk|primary'
+    : 'motorway|trunk|primary|secondary|tertiary';
+  const maxElements = Math.min(1200, 200 * 2 ** Math.max(0, zoom - 10));
+  const selectors = [
+    `way["highway"~"^(${roadClasses})$"](${bbox});`,
+    `way["highway"][~"^(hgv|goods|vehicle|access|maxweight|maxheight|maxwidth|maxaxleload|maxlength|hgv:conditional|goods:conditional|vehicle:conditional|access:conditional)$"~"."](${bbox});`,
+    `node["highway"="speed_camera"](${bbox});`,
+    `node["camera:type"="speed"](${bbox});`,
+    `node["man_made"="surveillance"]["surveillance:type"="camera"](${bbox});`,
+    `nwr["amenity"~"^(weighbridge|fuel)$"](${bbox});`,
+    `nwr["barrier"="border_control"](${bbox});`
+  ];
+  return `[out:json][timeout:8];(${selectors.join('')});out tags geom ${maxElements};`;
+}
+
+async function fetchOverpassData(query, signal) {
+  const failures = [];
+  for (const endpoint of overpassEndpoints) {
+    const requestController = new AbortController();
+    const timeoutId = setTimeout(() => requestController.abort(), 10000);
+    const abortRequest = () => requestController.abort();
+    signal.addEventListener('abort', abortRequest, { once: true });
+    try {
+      const response = await fetch(`${endpoint}?data=${encodeURIComponent(query)}`, {
+        headers: { Accept: 'application/json' },
+        signal: requestController.signal
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!Array.isArray(data.elements)) throw new Error('Invalid Overpass response');
+      return { data, endpoint };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      failures.push(`${new URL(endpoint).hostname}: ${error.message}`);
+    } finally {
+      clearTimeout(timeoutId);
+      signal.removeEventListener('abort', abortRequest);
+    }
+  }
+  throw new Error(failures.join('; '));
+}
+
+function scheduleMapDataRetry(generation) {
+  const delays = [5000, 15000, 30000, 60000];
+  const delay = delays[Math.min(fetchRetryCount, delays.length - 1)];
+  fetchRetryCount += 1;
+  fetchRetryTimer = setTimeout(() => {
+    if (generation === fetchGeneration) fetchVisibleMapData();
+  }, delay);
+  $('#mapDataStatus').textContent = `تعذر جلب بيانات الطرق · إعادة المحاولة بعد ${Math.round(delay / 1000)} ث`;
+}
+
 async function fetchVisibleMapData() {
+  clearTimeout(fetchRetryTimer);
   const b = map.getBounds();
-  if (b.getNorth() - b.getSouth() > 12 || b.getEast() - b.getWest() > 14) {
+  const zoom = map.getZoom();
+  const maxSpan = Math.max(0.25, 4 / 2 ** Math.max(0, zoom - 10));
+  if (zoom < 10 || b.getNorth() - b.getSouth() > maxSpan || b.getEast() - b.getWest() > maxSpan) {
     fetchGeneration += 1;
     fetchController?.abort();
     fetchedReportKey = '';
+    fetchRetryCount = 0;
     clearHazardLayers();
     allStations = [];
     allHazards = [];
-    $('#mapDataStatus').textContent = 'قرّب الخريطة لعرض بيانات الطرق';
+    $('#mapDataStatus').textContent = 'قرّب الخريطة أكثر لعرض بيانات الطرق';
     renderAlerts();
     return;
   }
-  const key = `${b.getSouth().toFixed(2)},${b.getWest().toFixed(2)},${b.getNorth().toFixed(2)},${b.getEast().toFixed(2)}`;
+  const key = `${zoom}:${visibleBoundsKey(b)}`;
   if (key === fetchedReportKey) return;
   const generation = ++fetchGeneration;
   fetchController?.abort();
@@ -532,47 +608,19 @@ async function fetchVisibleMapData() {
   clearHazardLayers();
   allStations = [];
   allHazards = [];
-  const bbox = `${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`;
-  const query = `[out:json][timeout:20];(
-    way["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"](${bbox});
-    way["highway"]["hgv"](${bbox});
-    way["highway"]["goods"](${bbox});
-    way["highway"]["vehicle"](${bbox});
-    way["highway"]["access"](${bbox});
-    way["highway"]["maxweight"](${bbox});
-    way["highway"]["maxheight"](${bbox});
-    way["highway"]["maxwidth"](${bbox});
-    way["highway"]["maxaxleload"](${bbox});
-    way["highway"]["maxlength"](${bbox});
-    way["highway"]["hgv:conditional"](${bbox});
-    way["highway"]["goods:conditional"](${bbox});
-    way["highway"]["vehicle:conditional"](${bbox});
-    way["highway"]["access:conditional"](${bbox});
-    node["highway"="speed_camera"](${bbox});
-    node["camera:type"="speed"](${bbox});
-    node["man_made"="surveillance"]["surveillance:type"="camera"](${bbox});
-    nwr["amenity"="weighbridge"](${bbox});
-    nwr["amenity"="fuel"](${bbox});
-    nwr["barrier"="border_control"](${bbox});
-  );out tags geom;`;
+  const query = buildVisibleMapQuery(b, zoom);
   try {
-    const res = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body: `data=${encodeURIComponent(query)}`,
-      signal: fetchController.signal
-    });
-    if (!res.ok) throw new Error(`Overpass ${res.status}`);
-    const data = await res.json();
+    const { data, endpoint } = await fetchOverpassData(query, fetchController.signal);
     if (generation !== fetchGeneration) return;
     fetchedReportKey = key;
+    fetchRetryCount = 0;
     mapDataFetchedAt = new Date();
     drawOverpassData(data.elements || []);
-    $('#mapDataStatus').textContent = `OpenStreetMap · ${dataTimeLabel()}`;
+    $('#mapDataStatus').textContent = `OpenStreetMap · ${new URL(endpoint).hostname} · ${dataTimeLabel()}`;
   } catch (e) {
-    if (e.name !== 'AbortError') {
-      $('#mapDataStatus').textContent = 'تعذر جلب بيانات الطرق · تحقق من الإنترنت';
-      console.warn('تعذر جلب بيانات الخريطة:', e);
+    if (e.name !== 'AbortError' && generation === fetchGeneration) {
+      console.warn('تعذر جلب بيانات الخريطة من نقاط Overpass:', e);
+      scheduleMapDataRetry(generation);
     }
   }
 }
