@@ -1,0 +1,8 @@
+{
+  "appId": "sa.masar.containers",
+  "appName": "مسار الحاويات",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}
