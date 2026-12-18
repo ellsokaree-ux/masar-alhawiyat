@@ -22,6 +22,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - run: sudo apt-get update && sudo apt-get install -y osmium-tool
       - run: npm ci
       - run: npm run fetch:roads
       - run: npm run build

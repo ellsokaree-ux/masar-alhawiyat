@@ -1,23 +1,22 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createWriteStream } from 'node:fs';
 
 const bounds = { south: 16.3, west: 34.5, north: 32.2, east: 55.7 };
 const tileHeight = 4;
 const tileWidth = 4;
 const outputDirectory = resolve(process.argv[2] || 'public/roads');
-const endpoints = [
-  'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-  'https://overpass.private.coffee/api/interpreter'
-];
-const truckRestrictionKeys = [
+const pbfUrl = 'https://download.geofabrik.de/asia/saudi-arabia-latest.osm.pbf';
+const restrictionKeys = [
   'hgv', 'goods', 'vehicle', 'access', 'maxweight', 'maxheight', 'maxwidth',
   'maxaxleload', 'maxlength', 'hgv:conditional', 'goods:conditional',
   'vehicle:conditional', 'access:conditional'
-].join('|');
-
-const pause = ms => new Promise(resolvePause => setTimeout(resolvePause, ms));
+];
 
 function createCells() {
   const cells = [];
@@ -37,92 +36,107 @@ function createCells() {
   return cells;
 }
 
-function createQuery([south, west, north, east]) {
-  const bbox = `${south},${west},${north},${east}`;
-  return `[out:json][timeout:25];(
-    way["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"](${bbox});
-    way["highway"][~"^(${truckRestrictionKeys})$"~"."](${bbox});
-  );out tags geom;`;
-}
-
-async function fetchCell(cell) {
-  const query = createQuery(cell.bounds);
-  const failures = [];
-  for (const endpoint of endpoints) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30000);
-    try {
-      const response = await fetch(`${endpoint}?data=${encodeURIComponent(query)}`, {
-        headers: { Accept: 'application/json' },
-        signal: controller.signal
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const payload = await response.json();
-      if (payload.remark) throw new Error(payload.remark);
-      if (!Array.isArray(payload.elements)) throw new Error('Invalid Overpass response');
-      return payload.elements;
-    } catch (error) {
-      failures.push(`${new URL(endpoint).hostname}: ${error.message}`);
-    } finally {
-      clearTimeout(timer);
-    }
+async function downloadPbf(destination) {
+  const response = await fetch(pbfUrl, { signal: AbortSignal.timeout(180000) });
+  if (!response.ok || !response.body) {
+    throw new Error(`Geofabrik download failed: HTTP ${response.status}`);
   }
-  throw new Error(`${cell.id} failed on all Overpass endpoints: ${failures.join('; ')}`);
+  await pipeline(Readable.fromWeb(response.body), createWriteStream(destination));
+  process.stdout.write(`Downloaded Saudi OSM extract (${destination})\n`);
 }
 
-function toFeatureCollection(elements) {
+function runOsmium(args) {
+  execFileSync('osmium', args, { stdio: 'inherit' });
+}
+
+function extractCell(filteredPbf, cell, temporaryDirectory) {
+  const [south, west, north, east] = cell.bounds;
+  const bbox = `${west},${south},${east},${north}`;
+  const pbfPath = join(temporaryDirectory, `${cell.id}.osm.pbf`);
+  const geojsonPath = join(temporaryDirectory, `${cell.id}.geojson`);
+  runOsmium([
+    'extract',
+    `--bbox=${bbox}`,
+    '--strategy=complete_ways',
+    filteredPbf,
+    `--output=${pbfPath}`,
+    '--overwrite'
+  ]);
+  runOsmium([
+    'export',
+    pbfPath,
+    `--output=${geojsonPath}`,
+    '--overwrite',
+    '--add-unique-id=type_id'
+  ]);
+  return geojsonPath;
+}
+
+function toFeatureCollection(exported) {
   const seen = new Set();
   const features = [];
-  for (const element of elements) {
-    if (element.type !== 'way' || !element.tags?.highway || !element.geometry?.length) continue;
-    const id = String(element.id);
-    if (seen.has(id)) continue;
+  for (const feature of exported.features || []) {
+    const tags = feature.properties || {};
+    if (feature.geometry?.type !== 'LineString' || !tags.highway) continue;
+    const id = String(feature.id || tags['@id'] || '');
+    if (!id || seen.has(id)) continue;
     seen.add(id);
-    const coordinates = element.geometry
-      .filter(point => Number.isFinite(point.lat) && Number.isFinite(point.lon))
-      .map(point => [point.lon, point.lat]);
-    if (coordinates.length < 2) continue;
     features.push({
       type: 'Feature',
-      id: `way/${id}`,
-      properties: element.tags,
-      geometry: { type: 'LineString', coordinates }
+      id,
+      properties: tags,
+      geometry: feature.geometry
     });
   }
   return { type: 'FeatureCollection', features };
 }
 
-await mkdir(outputDirectory, { recursive: true });
-const cells = createCells();
-let totalFeatures = 0;
-let totalCompressedBytes = 0;
+const temporaryDirectory = await mkdtemp(join(tmpdir(), 'masar-saudi-roads-'));
+try {
+  const pbfPath = join(temporaryDirectory, 'saudi-arabia.osm.pbf');
+  const filteredPbf = join(temporaryDirectory, 'saudi-truck-roads.osm.pbf');
+  await downloadPbf(pbfPath);
+  const filters = [
+    'w/highway=motorway,trunk,primary,secondary,tertiary',
+    ...restrictionKeys.map(key => `w/${key}`)
+  ];
+  runOsmium(['tags-filter', pbfPath, ...filters, `--output=${filteredPbf}`, '--overwrite']);
 
-for (let index = 0; index < cells.length; index += 1) {
-  const cell = cells[index];
-  process.stdout.write(`Fetching Saudi road cell ${index + 1}/${cells.length} (${cell.id})... `);
-  const elements = await fetchCell(cell);
-  const geojson = toFeatureCollection(elements);
-  const compressed = gzipSync(Buffer.from(JSON.stringify(geojson)), { level: 9 });
-  const filename = `${cell.id}.geojson.gz`;
-  await writeFile(resolve(outputDirectory, filename), compressed);
-  cell.url = `roads/${filename}`;
-  cell.featureCount = geojson.features.length;
-  cell.compressedBytes = compressed.length;
-  totalFeatures += cell.featureCount;
-  totalCompressedBytes += compressed.length;
-  process.stdout.write(`${cell.featureCount} roads, ${compressed.length} bytes\n`);
-  if (index < cells.length - 1) await pause(750);
+  await mkdir(outputDirectory, { recursive: true });
+  const cells = createCells();
+  let totalFeatures = 0;
+  let totalCompressedBytes = 0;
+
+  for (let index = 0; index < cells.length; index += 1) {
+    const cell = cells[index];
+    process.stdout.write(`Extracting Saudi road cell ${index + 1}/${cells.length} (${cell.id})... `);
+    const geojsonPath = extractCell(filteredPbf, cell, temporaryDirectory);
+    const exported = JSON.parse(await readFile(geojsonPath, 'utf8'));
+    const geojson = toFeatureCollection(exported);
+    const compressed = gzipSync(Buffer.from(JSON.stringify(geojson)), { level: 9 });
+    const filename = `${cell.id}.geojson.gz`;
+    await writeFile(resolve(outputDirectory, filename), compressed);
+    cell.url = `roads/${filename}`;
+    cell.featureCount = geojson.features.length;
+    cell.compressedBytes = compressed.length;
+    totalFeatures += cell.featureCount;
+    totalCompressedBytes += compressed.length;
+    process.stdout.write(`${cell.featureCount} roads, ${compressed.length} bytes\n`);
+  }
+
+  const index = {
+    source: 'OpenStreetMap contributors · Geofabrik Saudi Arabia extract',
+    sourceUrl: pbfUrl,
+    attribution: '© OpenStreetMap contributors',
+    generatedAt: new Date().toISOString(),
+    coverage: bounds,
+    tileSizeDegrees: { latitude: tileHeight, longitude: tileWidth },
+    totalFeatures,
+    totalCompressedBytes,
+    cells
+  };
+  await writeFile(resolve(outputDirectory, 'index.json'), `${JSON.stringify(index)}\n`);
+  process.stdout.write(`Generated ${cells.length} Saudi road cells: ${totalFeatures} features, ${totalCompressedBytes} compressed bytes\n`);
+} finally {
+  await rm(temporaryDirectory, { recursive: true, force: true });
 }
-
-const index = {
-  source: 'OpenStreetMap contributors via Overpass API',
-  attribution: '© OpenStreetMap contributors',
-  generatedAt: new Date().toISOString(),
-  coverage: bounds,
-  tileSizeDegrees: { latitude: tileHeight, longitude: tileWidth },
-  totalFeatures,
-  totalCompressedBytes,
-  cells
-};
-await writeFile(resolve(outputDirectory, 'index.json'), `${JSON.stringify(index)}\n`);
-process.stdout.write(`Generated ${cells.length} Saudi road cells: ${totalFeatures} features, ${totalCompressedBytes} compressed bytes\n`);
