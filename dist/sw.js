@@ -1,7 +1,8 @@
 const CACHE = 'masar-v1';
+const BASE_PATH = new URL('./', self.location).pathname;
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(['/'])));
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll([BASE_PATH])));
   self.skipWaiting();
 });
 
